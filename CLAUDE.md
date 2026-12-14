@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Issues and specs live as GitHub issues on `tigwyk/pixiejs-demo`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues and specs live as GitHub issues on `tigwyk/pixijs3d-demo`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
