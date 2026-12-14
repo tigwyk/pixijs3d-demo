@@ -100,6 +100,11 @@ export function createBackdrop(size = 1024, seed = 7): CubeTexture {
     const tint = random();
     const ctx = contexts[name];
     ctx.fillStyle = `rgba(${200 + 55 * tint}, ${215 + 30 * tint}, 255, ${0.25 + 0.75 * brightness})`;
+    if (size < 1024) {
+      // A small Backdrop is the pixel-art one: a star is exactly one texel, not a soft dot.
+      ctx.fillRect(Math.floor(((u + 1) / 2) * size), Math.floor(((v + 1) / 2) * size), 1, 1);
+      continue;
+    }
     ctx.beginPath();
     ctx.arc(((u + 1) / 2) * size, ((v + 1) / 2) * size, 0.5 + 1.2 * brightness, 0, Math.PI * 2);
     ctx.fill();

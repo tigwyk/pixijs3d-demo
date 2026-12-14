@@ -7,6 +7,7 @@ import { createBackdrop, mulberry32 } from './backdrop';
 import { createGasGiant, createStarBody, createStation, GAS_GIANT_COLOUR, GRID_LIGHT, type GridBody } from './grids';
 import { createHud, IMPOSTOR_RANGE } from './hud';
 import { createSimulation, TOP_SPEED } from './simulation';
+import { createTexelSplat } from './splat';
 import { AU, fromShip, SYSTEM } from './system';
 
 const app = new Application();
@@ -41,6 +42,14 @@ const view3d = new View3D({
   passes: [bloom],
 });
 app.stage.addChild(view3d);
+
+// Texel splatting: the scene redrawn as pixel art that stays put as the camera moves. It covers the
+// view above completely, so it takes over the sky and the bloom. ?splat=off shows the scene without it.
+const pixelSky = createBackdrop(256);
+pixelSky.source.scaleMode = 'nearest'; // sky texels as square as the scene's
+const splat = new URLSearchParams(location.search).get('splat') === 'off' ? null
+  : createTexelSplat(app, view3d, { background: pixelSky, effects: [bloom] });
+if (splat) view3d.passes = splat.passes;
 
 // One unit is a metre. A Grid spans a few km; near is raised to keep depth precision over that range.
 view3d.camera.near = 2;
@@ -149,6 +158,8 @@ const tunnel = new Container3D();
     const streak = new Mesh3D({ geometry, material });
     const radius = 35 + 380 * random(), angle = random() * Math.PI * 2;
     streak.position.set(Math.cos(angle) * radius, Math.sin(angle) * radius, (random() * 2 - 1) * STREAK_SPAN);
+    // A streak thinner than a splat texel breaks into dashes, so far ones are made thicker to match.
+    if (splat) streak.scale.x = streak.scale.y = Math.max(1, radius * 0.02);
     tunnel.addChild(streak);
   }
 }
@@ -218,7 +229,7 @@ const trail = new ParticleSystem3D({
   color: 0xffb060,
   colorEnd: 0xc03a08,
 });
-grid.addChild(trail);
+(splat?.overlay ?? grid).addChild(trail); // see-through, so it cannot be splatted
 let trailDebt = 0;
 
 // Zoomed far out the Ship is smaller than a pixel and its glow is lost, so a 2D dot stands in for it:
@@ -359,5 +370,14 @@ const orbit = new OrbitCamera({
   maxDistance: 5000, // the Ship is about one warm pixel
 });
 
+// Added after the orbit camera, so the splat sees this frame's camera.
+if (splat) {
+  app.ticker.add((ticker) => {
+    splat.overlay.position.copyFrom(grid.position);
+    splat.overlay.visible = grid.visible;
+    splat.update(orbit.distance, ticker.deltaMS / 1000);
+  });
+}
+
 // Dev only: a handle for poking at the Demo from the browser console, e.g. demo.startCrossingLight().
-if (import.meta.env.DEV) Object.assign(window, { demo: { sim, view3d, hud, orbit, crossingLight, startCrossingLight } });
+if (import.meta.env.DEV) Object.assign(window, { demo: { app, sim, view3d, hud, orbit, crossingLight, startCrossingLight } });
