@@ -6,6 +6,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev"],
       "port": 5173
+    },
+    {
+      "name": "texel-spike",
+      "runtimeExecutable": "bun",
+      "runtimeArgs": ["--cwd", ".scratch/texel-spike", "dev"],
+      "port": 3000
     }
   ]
 }
