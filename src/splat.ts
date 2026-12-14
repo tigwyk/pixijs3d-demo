@@ -11,7 +11,7 @@
 // the probe's cameras belong to it, but nothing of its own picture is seen. So the splat view needs its
 // own sky, and see-through things that cannot be splatted (the engine trail) are drawn in it directly.
 import {
-  BatchedMesh3D, Camera3D, Container3D, FlatMaterial, Geometry3D, instanceFetchBitGl, Mesh3D, MeshPass,
+  BatchedMesh3D, Camera3D, Container3D, FlatMaterial, Geometry3D, instanceFetchBitGl, Matrix4, Mesh3D, MeshPass,
   passBitRegistry, RenderPassBit, View3D, type Pass3D, type ShaderBit,
 } from '@pixi/3d';
 import { ParticleSystem3D } from '@pixi/3d/extras';
@@ -21,7 +21,7 @@ const DISTANCE_PASS = 'texelDistance';
 /** A half-float capture cannot hold more; anything farther is drawn at this distance, in the right direction. */
 const MAX_DISTANCE = 60_000;
 /** The probe is replaced once the camera is this fraction of its subject distance away from it. */
-const LEASH = 0.1;
+const LEASH = 0.07;
 /** Frames between sweeps of the scene for objects that have appeared since the last one. */
 const SWEEP_FRAMES = 20;
 /** How long the old probe's quads take to dissolve when the probe changes. */
@@ -121,10 +121,12 @@ const splatBit: ShaderBit = {
         let splatRay = normalize(material.faceRight.xyz * position.x + material.faceUp.xyz * position.y + splatForward);
         // Lay the quad in the surface's own plane: each corner is where its ray from the probe meets
         // the plane through the texel's centre. Neighbours on one flat face then join with no gap.
-        let splatFacing = dot(splatTexel.gba, splatRay);
-        var splatReach = splatTexel.r * dot(splatTexel.gba, splatCentre) / splatFacing;
-        // Seen nearly edge-on the plane runs off to infinity, so fall back to a quad facing the probe.
-        if (abs(splatFacing) < 0.15 || splatReach < splatTexel.r * 0.5 || splatReach > splatTexel.r * 2.0) {
+        let splatFacing = dot(splatTexel.gba, splatCentre);
+        var splatReach = splatTexel.r * splatFacing / dot(splatTexel.gba, splatRay);
+        // Seen nearly edge-on, the plane carries the corners far past the end of the real surface, which
+        // shows as a smear trailing off the object; such a texel gets a quad facing the probe instead.
+        // The test uses the texel's centre, so all four corners agree: deciding corner by corner twists the quad.
+        if (abs(splatFacing) < 0.2) {
           splatReach = splatTexel.r * dot(splatCentre, splatForward) / dot(splatRay, splatForward);
         }
         position = vec4<f32>(material.probe.xyz + splatRay * splatReach * material.fade.y, 1.0);
@@ -147,9 +149,9 @@ const splatBit: ShaderBit = {
         vec3 splatForward = material.faceForward.xyz;
         vec3 splatCentre = normalize(material.faceRight.xyz * (uv.x * 2.0 - 1.0) + material.faceUp.xyz * (1.0 - uv.y * 2.0) + splatForward);
         vec3 splatRay = normalize(material.faceRight.xyz * position.x + material.faceUp.xyz * position.y + splatForward);
-        float splatFacing = dot(splatTexel.gba, splatRay);
-        float splatReach = splatTexel.r * dot(splatTexel.gba, splatCentre) / splatFacing;
-        if (abs(splatFacing) < 0.15 || splatReach < splatTexel.r * 0.5 || splatReach > splatTexel.r * 2.0) {
+        float splatFacing = dot(splatTexel.gba, splatCentre);
+        float splatReach = splatTexel.r * splatFacing / dot(splatTexel.gba, splatRay);
+        if (abs(splatFacing) < 0.2) {
           splatReach = splatTexel.r * dot(splatCentre, splatForward) / dot(splatRay, splatForward);
         }
         position = vec4(material.probe.xyz + splatRay * splatReach * material.fade.y, 1.0);
@@ -186,7 +188,7 @@ function faceGeometry(n: number): Geometry3D {
 }
 
 type Triple = readonly [number, number, number];
-/** Each cube face: the way its cameras look, and which way is up for them. */
+/** Each cube face, in the viewer's own terms: the way its cameras look, and which way is up for them. */
 const FACES: readonly { forward: Triple; up: Triple }[] = [
   { forward: [1, 0, 0], up: [0, 1, 0] },
   { forward: [-1, 0, 0], up: [0, 1, 0] },
@@ -266,26 +268,37 @@ export function createTexelSplat(app: Application, scene: View3D, { background, 
         doubleSided: true,
         fog: false,
       });
-      // The camera's right is forward x up, as for any camera looking down its own -Z.
-      const right = [forward[1] * up[2] - forward[2] * up[1], forward[2] * up[0] - forward[0] * up[2], forward[0] * up[1] - forward[1] * up[0]];
-      material.data.faceRight = [...right, 0];
-      material.data.faceUp = [...up, 0];
-      material.data.faceForward = [...forward, 0];
-      materials.push(material);
+      materials.push(material); // its face directions are set when the probe is placed
       meshes.addChild(new Mesh3D({ geometry, material }));
     }
     return {
       passes,
       meshes,
       at: { x: NaN, y: 0, z: 0 },
-      moveTo(x: number, y: number, z: number): void {
+      /**
+       * Place the probe, with its cube map turned to face the way the viewer is looking. `axes` is the
+       * viewer's world matrix. Lined up like this, the blocks start out square to the screen; on a cube
+       * fixed to the world's axes they sit at whatever angle the viewer happens to be at, and every edge
+       * comes out as a diagonal sawtooth.
+       */
+      moveTo(x: number, y: number, z: number, axes: ArrayLike<number>): void {
         Object.assign(this.at, { x, y, z });
-        cameras.forEach((camera, index) => {
-          const { forward, up } = FACES[index >> 1];
-          camera.position.set(x, y, z);
-          camera.lookAt({ x: x + forward[0], y: y + forward[1], z: z + forward[2] }, { x: up[0], y: up[1], z: up[2] });
+        // A face direction in the viewer's terms, turned into the world's by the matrix's three axes.
+        const turn = ([a, b, c]: Triple): number[] => [0, 1, 2].map((i) => axes[i] * a + axes[4 + i] * b + axes[8 + i] * c);
+        FACES.forEach((face, index) => {
+          const forward = turn(face.forward), up = turn(face.up);
+          // A camera's right is forward x up, as for any camera looking down its own -Z.
+          const right = [forward[1] * up[2] - forward[2] * up[1], forward[2] * up[0] - forward[0] * up[2], forward[0] * up[1] - forward[1] * up[0]];
+          for (const camera of [cameras[index * 2], cameras[index * 2 + 1]]) {
+            camera.position.set(x, y, z);
+            camera.lookAt({ x: x + forward[0], y: y + forward[1], z: z + forward[2] }, { x: up[0], y: up[1], z: up[2] });
+          }
+          const data = materials[index].data;
+          data.probe = [x, y, z, 0];
+          data.faceRight = [...right, 0];
+          data.faceUp = [...up, 0];
+          data.faceForward = [...forward, 0];
         });
-        for (const material of materials) material.data.probe = [x, y, z, 0];
       },
       /** Whether its cameras film. A probe that stops keeps its last picture, so stop it only once hidden. */
       setFilming(on: boolean): void {
@@ -325,6 +338,7 @@ export function createTexelSplat(app: Application, scene: View3D, { background, 
     for (const child of node.children) join(child as Container3D);
   }
 
+  const axes = new Matrix4();
   let frame = 0;
   return {
     passes: [...current.passes, ...fading.passes],
@@ -342,7 +356,7 @@ export function createTexelSplat(app: Application, scene: View3D, { background, 
       if (!(away <= Math.max(1, subjectDistance * LEASH))) {
         const first = Number.isNaN(current.at.x);
         if (!first) [current, fading] = [fading, current];
-        current.moveTo(eye.x, eye.y, eye.z);
+        current.moveTo(eye.x, eye.y, eye.z, from.getGlobalTransform(axes).elements);
         current.setFilming(true);
         current.setFade(0, false);
         current.meshes.visible = true;

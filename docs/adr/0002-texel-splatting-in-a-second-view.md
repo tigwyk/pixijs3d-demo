@@ -19,6 +19,7 @@ The scene keeps its own `View3D`, which is no longer seen. A second `View3D` is 
 
 - Twelve extra cameras in the scene's view film it from a fixed point near the camera (a probe) into a small cube map: colour, and distance with surface normal. The distance comes from a `MeshPass` with an override shader.
 - The second view holds one quad per captured texel. A vertex shader stands each quad on the surface its texel saw.
+- Each probe's cube map is turned to face the way the camera was looking when the probe was placed, so the blocks start out square to the screen. A cube fixed to the world's axes puts them at whatever angle the camera is at, and every edge becomes a diagonal sawtooth.
 - Two probes take turns. When the camera strays from the one in use, the other takes over and the old one dissolves away.
 
 ## Consequences
